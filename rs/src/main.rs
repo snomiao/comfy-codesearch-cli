@@ -160,6 +160,9 @@ fn run(query: String) -> Result<i32, String> {
 fn needs_runtime_configuration() -> bool {
     // The existing runtime owns proxy, custom CA, dotenv and Bun preload
     // behavior. Choose that path before opening any network connection.
+    let tls_option = ["NODE_TLS_REJECT_UNAUTHORIZED", "NODE_USE_SYSTEM_CA"]
+        .iter()
+        .any(|name| env::var_os(name).is_some());
     let custom_transport = [
         "HTTP_PROXY",
         "HTTPS_PROXY",
@@ -184,7 +187,7 @@ fn needs_runtime_configuration() -> bool {
     let user_config = env::var_os("HOME")
         .or_else(|| env::var_os("USERPROFILE"))
         .is_some_and(|dir| std::path::PathBuf::from(dir).join(".bunfig.toml").exists());
-    custom_transport || project_config || user_config
+    tls_option || custom_transport || project_config || user_config
 }
 
 fn main() {

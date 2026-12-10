@@ -41,7 +41,7 @@ The release workflow builds for Linux, macOS and Windows on x64 and arm64. A ful
 
 The launcher prefers Bun. A Node-only install selects Node via the package's install script. pnpm users can approve the package's script when prompted (`pnpm approve-builds -g` for a global install). Where the optional platform package is absent, Node or Bun runs the JavaScript entry.
 
-Pull requests rehearse builds, parity and package installs. To publish a reviewed version, configure the npm trusted publisher for this repository and `rust-npm-release.yml`, then dispatch the workflow with an unused version and **Publish** enabled.
+Pull requests rehearse builds, parity and package installs. To publish a reviewed version, configure the npm trusted publisher for this repository and `rust-npm-release.yml`, then dispatch the workflow from `main` with an explicit unused stable version and **Publish** enabled. The first native release is 2.0.0 or later because the `repo` command was removed and the search defaults changed from YAML and 100 results to text and 30 results. The workflow checks the main version and all six platform versions before publishing.
 
 ## Environment
 

@@ -64,13 +64,15 @@ for (const key of [
   "https_proxy",
   "all_proxy",
   "NODE_EXTRA_CA_CERTS",
+  "NODE_TLS_REJECT_UNAUTHORIZED",
+  "NODE_USE_SYSTEM_CA",
   "SSL_CERT_FILE",
   "BUN_OPTIONS",
   "NODE_OPTIONS",
 ])
   delete env[key];
-async function execute(command, args) {
-  const child = spawn(command, args, { env, cwd: home });
+async function execute(command, args, overrides = {}) {
+  const child = spawn(command, args, { env: { ...env, ...overrides }, cwd: home });
   const stdout = [],
     stderr = [];
   child.stdout.on("data", (data) => stdout.push(data));
@@ -106,6 +108,18 @@ try {
     assert.equal(handback, args.includes("yaml"), args.join(" "));
     assert.equal(hits.length, start + 2, "one request per implementation");
     assert.equal(hits[start + 1], hits[start]);
+  }
+  for (const [key, value] of [
+    ["NODE_TLS_REJECT_UNAUTHORIZED", "0"],
+    ["NODE_USE_SYSTEM_CA", "1"],
+    ["NODE_TLS_REJECT_UNAUTHORIZED", ""],
+  ]) {
+    const start = hits.length;
+    const actual = await execute(binary, ["search", "widgets", "--full", "-f", "json"], { [key]: value });
+    assert.equal(actual.status, 0);
+    assert.deepEqual(JSON.parse(actual.stdout), rows);
+    assert.match(actual.stderr, /rustify: handed back to the JavaScript/);
+    assert.equal(hits.length, start + 1);
   }
   console.log(
     "PASS Rust/TypeScript status, stdout, stderr, exact request URLs and dispatch for six fixture queries",
