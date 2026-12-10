@@ -1,5 +1,4 @@
-#!/usr/bin/env npx tsx
-// or #!/usr/bin/env bun
+#!/usr/bin/env bun
 
 // Public CLI for ComfyUI Code Search
 // Routes all queries through the Vercel proxy at comfy-codesearch.vercel.app
