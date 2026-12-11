@@ -9,6 +9,13 @@ use std::{
 #[allow(dead_code)]
 #[rustfmt::skip]
 mod js_fallback;
+// Update notices and `comfy-codesearch upgrade` (README "Updates"). Unused
+// here: its `poll` and the `version_on_disk` it reads, for long-running
+// processes, which this command has none of, and `TEMPLATE`, which names the
+// template version the file was copied from.
+#[allow(dead_code)]
+#[rustfmt::skip]
+mod update_check;
 
 // encodeURIComponent leaves A-Z, a-z, digits, -_.!~*'() unescaped.
 const QUERY: &AsciiSet = &CONTROLS
@@ -190,7 +197,57 @@ fn needs_runtime_configuration() -> bool {
     tls_option || custom_transport || project_config || user_config
 }
 
+/// The arguments of `upgrade` when the command line is `upgrade` (after a
+/// leading `--`, as `update_check::is_upgrade` reads it) followed only by
+/// upgrade's own options, as updates.mjs reads them: `--check`, `--to <v>`,
+/// `--to=<v>`, `--help` and `-h`. None for every other line, which stays a
+/// search: `upgrade path` and `upgrade --format json` search as before, and so
+/// does `search upgrade`. cli.ts has the same rule.
+fn upgrade_args(args: &[String]) -> Option<&[String]> {
+    if !update_check::is_upgrade(args) {
+        return None;
+    }
+    let rest = &args[if args[0] == "--" { 2 } else { 1 }..];
+    let mut it = rest.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--to" => {
+                it.next();
+            }
+            "--check" | "--help" | "-h" => {}
+            arg if arg.starts_with("--to=") => {}
+            _ => return None,
+        }
+    }
+    Some(rest)
+}
+
 fn main() {
+    let config = update_check::Config {
+        tool: "comfy-codesearch",
+        package: "comfy-codesearch",
+        // Cargo.toml's version, which the release build stamps with the
+        // version it publishes (rust-npm-release.yml's `version` input).
+        current: env!("CARGO_PKG_VERSION"),
+        // Absolute, since the check and `upgrade` start in the cache directory.
+        root: js_fallback::package_root().map(|root| std::path::absolute(&root).unwrap_or(root)),
+        level: update_check::Level::Notify,
+        interval: update_check::DAY,
+    };
+    // `upgrade` is updates.mjs's, run with node or bun, as in cli.ts. The
+    // words are read as text, as the JavaScript reads them: one that is not
+    // UTF-8 can only be the value of `--to`, which updates.mjs turns down.
+    let words: Vec<String> = env::args_os()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    if let Some(rest) = upgrade_args(&words) {
+        std::process::exit(update_check::upgrade(&config, rest));
+    }
+    // Before anything runs: starts the day's update check in the background
+    // when it is due, and keeps the notice for after the output. A command
+    // handed back gets the notice from cli.ts instead.
+    let updates = update_check::start(&config);
     let args: Option<Vec<_>> = env::args_os()
         .skip(1)
         .map(|v| v.into_string().ok())
@@ -202,11 +259,62 @@ fn main() {
     else {
         js_fallback::run("dist/cli.mjs");
     };
-    match run(query) {
-        Ok(code) => std::process::exit(code),
+    let code = match run(query) {
+        Ok(code) => code,
         Err(e) => {
             eprintln!("Error: {e}");
-            std::process::exit(1);
+            1
+        }
+    };
+    // The search's output, which may not end in a line break and so still be
+    // buffered, then the notice, if any, on stderr.
+    let _ = io::stdout().flush();
+    updates.finish();
+    std::process::exit(code);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::upgrade_args;
+
+    fn words(list: &[&str]) -> Vec<String> {
+        list.iter().map(|word| word.to_string()).collect()
+    }
+
+    #[test]
+    fn upgrade_takes_only_its_own_options_and_the_rest_searches() {
+        let upgrades: [(&[&str], &[&str]); 9] = [
+            (&["upgrade"], &[]),
+            (&["upgrade", "--check"], &["--check"]),
+            (&["UPGRADE", "--check"], &["--check"]),
+            (&["--", "upgrade", "-h"], &["-h"]),
+            (&["upgrade", "--help"], &["--help"]),
+            (
+                &["upgrade", "--to", "1.2.3", "--check"],
+                &["--to", "1.2.3", "--check"],
+            ),
+            (&["upgrade", "--to=next"], &["--to=next"]),
+            // updates.mjs answers these: a version or a dist-tag, or exit 2.
+            (&["upgrade", "--to", "path"], &["--to", "path"]),
+            (&["upgrade", "--to"], &["--to"]),
+        ];
+        for (line, rest) in upgrades {
+            let (line, rest) = (words(line), words(rest));
+            assert_eq!(upgrade_args(&line), Some(&rest[..]), "{line:?}");
+        }
+        let searches: [&[&str]; 9] = [
+            &["search", "upgrade"],
+            &["upgrade", "path"],
+            &["upgrade", "--full", "--format", "json"],
+            &["upgrade", "--check", "-c", "5"],
+            &["upgrade", "--check=true"],
+            &["upgrade", "--", "--check"],
+            &["--", "--", "upgrade"],
+            &["upgrades"],
+            &[],
+        ];
+        for line in searches {
+            assert_eq!(upgrade_args(&words(line)), None, "{line:?}");
         }
     }
 }
