@@ -1,1 +1,5 @@
 node_modules/
+/rs/target/
+/dist/
+/native/
+/npm-dist/

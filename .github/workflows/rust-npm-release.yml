@@ -1,0 +1,63 @@
+name: Rust npm release
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Stable version without v (required for publication)
+        type: string
+      publish:
+        description: Publish the verified packages to npm latest
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: snomiao/rustify/.github/workflows/rust-npm-build.yml@releases/v1
+    with:
+      manifest: rs/Cargo.toml
+      bins: comfy-codesearch
+      version: ${{ inputs.version }}
+      smoke: comfy-codesearch --help
+      smoke-expect: comfy-codesearch [search] <query>
+      smoke-env: CS_SERVICE=http://127.0.0.1:0
+      smoke-extra: '[native] [1] comfy-codesearch search fixture --full --format json => fetch failed'
+      smoke-no-binary: 'comfy-codesearch --help => comfy-codesearch [search] <query>'
+      js-build: npm ci --ignore-scripts && npm run build
+      parity: node --test tests/check-release.test.mjs && npm ci --ignore-scripts && npm run build && node tests/parity.mjs
+      parity-platforms: '["linux-x64","darwin-arm64","win32-x64"]'
+
+  publish:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: npm-latest
+      cancel-in-progress: false
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 24}
+      - name: Check the selected version is free before publishing any packages
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: node scripts/check-release.mjs
+      - uses: snomiao/rustify/actions/publish@releases/v1
+
+  verify:
+    needs: publish
+    uses: snomiao/rustify/.github/workflows/rust-npm-verify.yml@releases/v1
+    with:
+      smoke: comfy-codesearch --help
+      smoke-expect: comfy-codesearch [search] <query>
+      smoke-env: CS_SERVICE=http://127.0.0.1:0
+      smoke-extra: '[native] [1] comfy-codesearch search fixture --full --format json => fetch failed'
+      smoke-no-binary: 'comfy-codesearch --help => comfy-codesearch [search] <query>'

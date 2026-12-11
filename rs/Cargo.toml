@@ -1,0 +1,9 @@
+[package]
+name = "comfy-codesearch"
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+[dependencies]
+percent-encoding = "2"
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
+ureq = { version = "2.12", default-features = false, features = ["tls", "gzip"] }

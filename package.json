@@ -1,9 +1,13 @@
 {
   "name": "comfy-codesearch",
   "version": "1.0.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/snomiao/comfy-codesearch-cli.git"
+  },
   "type": "module",
   "bin": {
-    "comfy-codesearch": "cli.ts"
+    "comfy-codesearch": "dist/cli.mjs"
   },
   "dependencies": {
     "yaml": "^2.7.1",
@@ -11,5 +15,25 @@
   },
   "devDependencies": {
     "@types/yargs": "^17.0.35"
+  },
+  "scripts": {
+    "build": "bun build cli.ts --target=node --format=esm --packages=external --outfile=dist/cli.mjs",
+    "prepack": "bun run build"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "files": [
+    "cli.ts",
+    "dist/cli.mjs",
+    "full-json.mjs",
+    "docs"
+  ],
+  "rustify": {
+    "mode": "hybrid",
+    "rootEnv": "COMFY_CODESEARCH_PACKAGE_ROOT",
+    "bins": {
+      "comfy-codesearch": "comfy-codesearch"
+    }
   }
 }
