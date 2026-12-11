@@ -10,6 +10,41 @@
 
 import yargs from "yargs";
 import YAML from "yaml";
+import { isUpgrade, onStart, packageRoot, upgrade, versionAt } from "./updates.mjs";
+
+// Update notices and `comfy-codesearch upgrade` (updates.mjs; README "Updates").
+const PACKAGE = "comfy-codesearch";
+const TOOL = "comfy-codesearch";
+
+/**
+ * The arguments of `upgrade` when the command line is `upgrade` (after a
+ * leading `--`, as isUpgrade reads it) followed only by upgrade's own options,
+ * as updates.mjs reads them: --check, --to <v>, --to=<v>, --help and -h.
+ * Otherwise null, and the line stays a search: `upgrade path` and `upgrade
+ * --format json` search as before, and so does `search upgrade`.
+ * rs/src/main.rs has the same rule.
+ */
+function upgradeArgs(args: string[]): string[] | null {
+  if (!isUpgrade(args)) return null;
+  const rest = args.slice(args[0] === "--" ? 2 : 1);
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i] === "--to") i++;
+    else if (!["--check", "--help", "-h"].includes(rest[i]) && !rest[i].startsWith("--to=")) return null;
+  }
+  return rest;
+}
+
+const upgrading = upgradeArgs(process.argv.slice(2));
+if (upgrading) {
+  // It checks for itself, as in the binary: no background check starts
+  // beside its install.
+  const root = packageRoot(import.meta.url, PACKAGE);
+  const current = (root && versionAt(root)) || "unknown";
+  process.exit(await upgrade({ pkg: PACKAGE, tool: TOOL, current, root, args: upgrading }));
+}
+// At most once a day, in the background, the registry is asked for a newer
+// version; a notice follows the output on stderr, on a terminal only.
+onStart({ pkg: PACKAGE, tool: TOOL, from: import.meta.url, level: "notify" });
 
 const API_BASE = process.env.CS_SERVICE || "https://comfy-codesearch.vercel.app";
 
@@ -136,5 +171,8 @@ Examples:
   $0 "video audio transcription" --count 10
   $0 "python" --format json
   $0 "python" --full --format yaml
+  $0 search upgrade
+
+Update: $0 upgrade [--check] [--to <version>]
   `)
   .parse();

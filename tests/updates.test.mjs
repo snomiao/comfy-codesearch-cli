@@ -1,0 +1,307 @@
+// The update check and `comfy-codesearch upgrade` (updates.mjs, rs/src/update_check.rs; README
+// "Updates") in both halves: the JavaScript entry as `npm run build` makes it (dist/cli.mjs, run
+// with node), and the native binary ($RUSTIFY_BIN_DIR, else rs/target/debug). Each test has a
+// registry of its own on 127.0.0.1, whose `latest` is 9.9.9 and whose every other version is
+// itself, the search service beside it, and a home and cache directory of its own. Nothing is set
+// that turns updates off: CI, GITHUB_ACTIONS, NODE_ENV and the like are taken out.
+//
+// tests/parity.mjs runs this file. On its own: npm run build && node --test tests/updates.test.mjs
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import test from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { readState, stateFile } from "../updates.mjs";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+const binary = join(
+  process.env.RUSTIFY_BIN_DIR ?? join(root, "rs/target/debug"),
+  process.platform === "win32" ? "comfy-codesearch.exe" : "comfy-codesearch",
+);
+const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
+const cargoVersion = /^version = "(.+)"$/m.exec(readFileSync(join(root, "rs/Cargo.toml"), "utf8"))[1];
+assert.ok(existsSync(join(root, "dist/cli.mjs")), "dist/cli.mjs is missing: npm run build");
+
+const rows = [{ repository: { name: "fixture" }, file: { path: "example.py" }, lineMatches: [{ lineNumber: 3, preview: "text" }] }];
+const TEXT = "# 1 result\nfixture:example.py\n  3: text\n";
+const USAGE = `usage: comfy-codesearch upgrade [--check] [--to <version or dist-tag>]
+  Installs the latest comfy-codesearch (or --to that one) with the package manager that installed this copy.
+  --check only says whether there is a newer version.
+`;
+
+/** The registry and the search service, and what each was asked. */
+async function services() {
+  const asked = [];
+  const searched = [];
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, "http://localhost");
+    if (url.pathname === "/api/search/code") {
+      searched.push(url.searchParams.get("query"));
+      res.end(JSON.stringify({ data: { search: { results: { results: rows, matchCount: 1 } } } }));
+      return;
+    }
+    asked.push(url.pathname);
+    const v = /^\/comfy-codesearch\/([^/]+)$/.exec(url.pathname)?.[1];
+    res.writeHead(v ? 200 : 404, { "content-type": "application/json" });
+    res.end(v ? JSON.stringify({ name: "comfy-codesearch", version: v === "latest" ? "9.9.9" : decodeURIComponent(v) }) : "{}");
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const close = () => {
+    server.closeAllConnections();
+    server.close();
+  };
+  return { base: `http://127.0.0.1:${server.address().port}`, asked, searched, close };
+}
+
+// What turns updates off (updates.mjs `level`), and what makes the binary hand
+// a search back to the JavaScript (rs/src/main.rs `needs_runtime_configuration`).
+const OFF = /^(CI|CONTINUOUS_INTEGRATION|GITHUB_ACTIONS|GITLAB_CI|BUILDKITE|TF_BUILD|JENKINS_URL|NODE_ENV|NO_UPDATE_NOTIFIER|SUDO_USER|COMFY_CODESEARCH_.+|NPM_CONFIG_REGISTRY|RUSTIFY_HANDBACK_TRACE)$/i;
+const STEERS = /^(HTTPS?_PROXY|ALL_PROXY|NODE_EXTRA_CA_CERTS|NODE_TLS_REJECT_UNAUTHORIZED|NODE_USE_SYSTEM_CA|SSL_CERT_FILE|BUN_OPTIONS|NODE_OPTIONS)$/i;
+
+/** A user's shell with nothing that turns updates off, and the test's home, cache, registry and search service. */
+function shell(dir, svc, extra = {}) {
+  const home = join(dir, "home");
+  mkdirSync(home, { recursive: true });
+  const own = { HOME: home, USERPROFILE: home, XDG_CACHE_HOME: join(dir, "cache"), LOCALAPPDATA: join(dir, "cache"), npm_config_registry: `${svc.base}/`, CS_SERVICE: svc.base, ...extra };
+  const taken = new Set(Object.keys(own).map((name) => name.toUpperCase()));
+  const kept = Object.entries(process.env).filter(([name, value]) => value !== undefined && !taken.has(name.toUpperCase()) && !OFF.test(name) && !STEERS.test(name));
+  return { ...Object.fromEntries(kept), ...own };
+}
+
+/** Runs a command in the test's home: its exit status and what it printed. */
+async function run(command, args, env) {
+  const child = spawn(command, args, { cwd: env.HOME, env });
+  const stdout = [];
+  const stderr = [];
+  child.stdout.on("data", (data) => stdout.push(data));
+  child.stderr.on("data", (data) => stderr.push(data));
+  const [status] = await once(child, "close");
+  return { status, stdout: Buffer.concat(stdout).toString(), stderr: Buffer.concat(stderr).toString() };
+}
+
+// A terminal for stdout and stderr: a pseudo-terminal from python3, so not on Windows.
+const PTY = `
+import os, subprocess, sys
+master, slave = os.openpty()
+child = subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=slave, stderr=slave)
+os.close(slave)
+shown = b""
+while True:
+    try:
+        chunk = os.read(master, 65536)
+    except OSError:
+        break
+    if not chunk:
+        break
+    shown += chunk
+sys.stdout.buffer.write(shown)
+sys.exit(child.wait())
+`;
+const terminals = process.platform !== "win32" && spawnSync("python3", ["--version"]).status === 0;
+
+/** Runs a command with its stdout and stderr on one terminal: its exit status and what the terminal shows. */
+async function onTerminal(command, args, env) {
+  const { status, stdout } = await run("python3", ["-I", "-c", PTY, command, ...args], env);
+  return { status, shown: stdout.replace(/\r\n/g, "\n") };
+}
+
+/** The two halves: the command, arguments and environment that run each for the package at `pkg`. */
+const halves = {
+  javascript: (pkg, args, env) => [process.execPath, [join(pkg, "dist", "cli.mjs"), ...args], env],
+  binary: (pkg, args, env) => [binary, args, { ...env, COMFY_CODESEARCH_PACKAGE_ROOT: pkg }],
+};
+const start = (half, pkg, args, env) => run(...halves[half](pkg, args, env));
+
+/** The package as it is installed, at `dir`: what the check and the commands use of it. */
+function install(dir) {
+  mkdirSync(join(dir, "dist"), { recursive: true });
+  for (const file of ["package.json", "updates.mjs", "full-json.mjs", "dist/cli.mjs"]) cpSync(join(root, file), join(dir, file));
+  cpSync(join(root, "node_modules"), join(dir, "node_modules"), { recursive: true });
+  return dir;
+}
+
+function scratch() {
+  return realpathSync(mkdtempSync(join(tmpdir(), "comfy-codesearch-updates-")));
+}
+
+function remove(dir) {
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+}
+
+/** The files the update check keeps in the test's cache directory: each copy's state, and its install lock. */
+function stateFiles(dir) {
+  const cache = join(dir, "cache", "comfy-codesearch");
+  return existsSync(cache) ? readdirSync(cache).filter((name) => name.startsWith("update-check")) : [];
+}
+
+/** The state of the copy at `pkg`. */
+function state(dir, pkg) {
+  const cache = join(dir, "cache");
+  return readState(stateFile("comfy-codesearch", { XDG_CACHE_HOME: cache, LOCALAPPDATA: cache }, process.platform, pkg));
+}
+
+async function until(done, ms = 30_000) {
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) if (done()) return true;
+  return done();
+}
+
+test("upgrade --check says that 9.9.9 is available, in either half", async () => {
+  const dir = scratch();
+  const svc = await services();
+  try {
+    const env = shell(dir, svc);
+    const js = await start("javascript", root, ["upgrade", "--check"], env);
+    assert.deepEqual(js, { status: 0, stdout: `comfy-codesearch 9.9.9 is available (this is ${version}).\nUpdate it where it was installed (a checkout).\n`, stderr: "" });
+    assert.deepEqual(svc.asked.splice(0), ["/comfy-codesearch/latest", `/comfy-codesearch/${version}`]);
+
+    const native = await start("binary", root, ["upgrade", "--check"], env);
+    // The binary says the version it was built with, Cargo.toml's, which a
+    // release build stamps with the version it publishes (and leaves this
+    // checkout's alone): there it says, and asks about, that one.
+    const [latest, own, ...more] = svc.asked.splice(0);
+    assert.deepEqual([latest, more], ["/comfy-codesearch/latest", []]);
+    const built = decodeURIComponent(own?.slice("/comfy-codesearch/".length) ?? "");
+    if (!process.env.RUSTIFY_BIN_DIR || process.env.GITHUB_EVENT_NAME === "pull_request") assert.equal(built, cargoVersion);
+    assert.deepEqual(native, { status: 0, stdout: `comfy-codesearch 9.9.9 is available (this is ${built}).\nUpdate it where it was installed (a checkout).\n`, stderr: "" });
+    assert.deepEqual(svc.searched, []);
+  } finally {
+    svc.close();
+    remove(dir);
+  }
+});
+
+test("with CI set nothing is asked, written or printed; without it a run starts the day's check", async (t) => {
+  // A search the JavaScript answers, one the binary answers itself, and one
+  // it hands back to the JavaScript, which then starts no second check.
+  for (const [half, args, prints] of [
+    ["javascript", ["widgets"], TEXT],
+    ["binary", ["search", "widgets", "--full", "-f", "json"], JSON.stringify(rows)],
+    ["binary", ["widgets"], TEXT],
+  ]) {
+    await t.test(`${half}: ${args.join(" ")}`, async () => {
+      const dir = scratch();
+      const svc = await services();
+      try {
+        // Where `bun add -g` installs a package: there updates are on.
+        const pkg = install(join(dir, ".bun", "install", "global", "node_modules", "comfy-codesearch"));
+        const ci = await start(half, pkg, args, shell(dir, svc, { CI: "true" }));
+        assert.deepEqual(ci, { status: 0, stdout: prints, stderr: "" });
+        await sleep(500);
+        assert.deepEqual(stateFiles(dir), [], "no update-check file in CI");
+        assert.deepEqual(svc.asked, [], "no check in CI");
+
+        const outside = await start(half, pkg, args, shell(dir, svc));
+        assert.deepEqual(outside, ci, "the same output, and no notice where stderr is not a terminal");
+        assert.ok(await until(() => state(dir, pkg).checked), "the day's check ran in the background");
+        const found = state(dir, pkg);
+        assert.equal(found.latest, "9.9.9");
+        assert.equal(found.command, "bun add -g comfy-codesearch@latest");
+        await sleep(500);
+        assert.equal(svc.asked.length, 2, `one check: ${svc.asked}`);
+        assert.equal(svc.asked[0], "/comfy-codesearch/latest");
+        assert.equal(stateFiles(dir).length, 1, `one copy, one state: ${stateFiles(dir)}`);
+        assert.deepEqual(svc.searched, ["count:30 widgets", "count:30 widgets"]);
+      } finally {
+        svc.close();
+        remove(dir);
+      }
+    });
+  }
+});
+
+// A shell script stands in for npm: not on Windows.
+test("upgrade installs with the package manager that installed this copy; a search never does", { skip: process.platform === "win32" }, async (t) => {
+  for (const half of Object.keys(halves)) {
+    await t.test(half, async () => {
+      const dir = scratch();
+      const svc = await services();
+      try {
+        // Where `npm install -g` puts a package, its command in <prefix>/bin.
+        const prefix = join(dir, "npm");
+        const pkg = install(join(prefix, "lib", "node_modules", "comfy-codesearch"));
+        mkdirSync(join(prefix, "bin"));
+        symlinkSync(join(pkg, "dist", "cli.mjs"), join(prefix, "bin", "comfy-codesearch"));
+        // The only package manager on PATH: an npm that writes down where it
+        // ran and what it was asked. node runs updates.mjs for the binary.
+        const bin = join(dir, "bin");
+        mkdirSync(bin);
+        const log = join(dir, "npm-ran");
+        writeFileSync(join(bin, "npm"), `#!/bin/sh\n{ pwd; echo "$*"; } >> '${log}'\n`);
+        chmodSync(join(bin, "npm"), 0o755);
+        symlinkSync(process.execPath, join(bin, "node"));
+        const env = shell(dir, svc, { PATH: [bin, "/usr/bin", "/bin"].join(delimiter) });
+        const npmRan = () => {
+          const ran = existsSync(log) ? readFileSync(log, "utf8") : "";
+          rmSync(log, { force: true });
+          return ran;
+        };
+
+        // Lines that only begin with `upgrade` search, as before.
+        for (const [args, prints] of [
+          [["upgrade", "path"], TEXT],
+          [["upgrade", "--full", "--format", "json"], JSON.stringify(rows)],
+        ]) {
+          const searched = await start(half, pkg, args, { ...env, COMFY_CODESEARCH_UPDATES: "off" });
+          assert.deepEqual(searched, { status: 0, stdout: prints, stderr: "" }, args.join(" "));
+        }
+        assert.deepEqual(svc.searched.splice(0), ["count:30 upgrade", "count:30 upgrade"]);
+        assert.equal(npmRan(), "");
+        assert.deepEqual(svc.asked, []);
+
+        // --help says how, and neither installs nor starts the day's check.
+        assert.deepEqual(await start(half, pkg, ["upgrade", "--help"], env), { status: 0, stdout: USAGE, stderr: "" });
+        assert.equal(npmRan(), "");
+        assert.deepEqual(stateFiles(dir), []);
+        assert.deepEqual(svc.asked, []);
+
+        const upgraded = await start(half, pkg, ["upgrade"], env);
+        assert.deepEqual(upgraded, { status: 0, stdout: "", stderr: "Running: npm install -g comfy-codesearch@latest\n" });
+        assert.equal(npmRan(), `${join(dir, "cache", "comfy-codesearch")}\ninstall -g comfy-codesearch@latest\n`);
+        assert.equal(state(dir, pkg).installed, "9.9.9");
+        assert.deepEqual(svc.searched, []);
+      } finally {
+        svc.close();
+        remove(dir);
+      }
+    });
+  }
+});
+
+test("on a terminal the notice follows the output, once per check, and never in CI", { skip: !terminals && "needs python3 for a terminal, and not Windows" }, async (t) => {
+  // [half, arguments, what it prints, who prints the notice]: a search the
+  // JavaScript answers, one the binary answers itself, and one it hands back.
+  for (const [half, args, prints, notifier] of [
+    ["javascript", ["widgets"], TEXT, "javascript"],
+    ["binary", ["search", "widgets", "--full", "-f", "json"], JSON.stringify(rows), "binary"],
+    ["binary", ["widgets"], TEXT, "javascript"],
+  ]) {
+    await t.test(`${half}: ${args.join(" ")}`, async () => {
+      const dir = scratch();
+      const svc = await services();
+      try {
+        const pkg = install(join(dir, ".bun", "install", "global", "node_modules", "comfy-codesearch"));
+        const env = shell(dir, svc);
+        // The day's check, done now: 9.9.9 is out.
+        assert.equal((await start(half, pkg, ["upgrade", "--check"], env)).status, 0);
+        const checked = decodeURIComponent(svc.asked[1].slice("/comfy-codesearch/".length));
+        // Each half says its own version (see the first test).
+        const current = notifier === "javascript" ? version : checked;
+        const notice = `comfy-codesearch 9.9.9 is available (this is ${current}). Update: bun add -g comfy-codesearch@latest\n(COMFY_CODESEARCH_UPDATES=off turns these notices off.)\n`;
+        const shown = (extra = {}) => onTerminal(...halves[half](pkg, args, { ...env, ...extra }));
+        assert.deepEqual(await shown({ CI: "true" }), { status: 0, shown: prints }, "no notice in CI");
+        assert.deepEqual(await shown(), { status: 0, shown: prints + notice }, "the notice, after the output");
+        assert.deepEqual(await shown(), { status: 0, shown: prints }, "once per check");
+        assert.equal(svc.asked.length, 2, "no check but the first");
+      } finally {
+        svc.close();
+        remove(dir);
+      }
+    });
+  }
+});

@@ -27,6 +27,8 @@
     "cli.ts",
     "dist/cli.mjs",
     "full-json.mjs",
+    "updates.mjs",
+    "updates.d.mts",
     "docs"
   ],
   "rustify": {
