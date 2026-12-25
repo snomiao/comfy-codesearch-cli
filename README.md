@@ -57,7 +57,11 @@ comfy-codesearch upgrade --to 2.1.0      # a version or a dist-tag instead of la
 - It is off in CI (when `CI` is set), when `NODE_ENV=test`, and under `sudo`.
 - A copy that is not a global install (a project's dependency, `npx`, `bunx`, a checkout) gets no notice and is never touched: there the project's lockfile decides. `comfy-codesearch upgrade` leaves it alone and says how to update it.
 
-Each installed copy keeps its last check in `~/.cache/comfy-codesearch/update-check-<id>.txt` (`%LOCALAPPDATA%\comfy-codesearch\` on Windows). The registry is told the package name and the version that runs, nothing else. The check and any install run in that directory with only the variables they need, so a project's `.env` never reaches them. The levels and the rules behind them: [docs/updates.md](https://github.com/snomiao/rustify/blob/main/docs/updates.md).
+Each installed copy keeps its last check in `~/.cache/comfy-codesearch/update-check-<id>.txt` (`%LOCALAPPDATA%\comfy-codesearch\` on Windows). The registry is told the package name and the version that runs, nothing else. The check and any install run in that directory with only the variables they need.
+
+The directory you run a command in never decides where an update comes from, which program installs it or where it goes: your own registry, proxy and package manager settings count, from your shell or `~/.npmrc`, and those of a project's `.env`, `.npmrc` or `node_modules/.bin` do not. Where the two cannot be told apart, nothing is checked or installed, and `comfy-codesearch upgrade` says so and exits with 1. That is the case in a project with a `.npmrc` when npm starts the command (`npx`, `npm run`), and on macOS and Windows when the JavaScript runs in a directory whose `.env` names such a setting. Run `upgrade` from another directory then.
+
+The levels and the rules behind them: [docs/updates.md](https://github.com/snomiao/rustify/blob/main/docs/updates.md).
 
 ## Native npm release
 
