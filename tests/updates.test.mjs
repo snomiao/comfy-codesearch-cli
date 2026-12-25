@@ -365,7 +365,7 @@ test("the directory a command is started in never decides where an update comes 
             await sleep(1000); // a second check, or one that must not be
           } else if (!tells) {
             assert.equal(ran.status, 1);
-            assert.match(ran.stderr, /^comfy-codesearch upgrade: \.\/\.env sets \w+, so a project's file could choose .* from another directory\.\n$/);
+            assert.match(ran.stderr, /^comfy-codesearch upgrade: \.\/\.env sets \w+, so a project's file could choose .* from another directory, such as your home directory\.\n$/);
           } else {
             assert.equal(ran.status, 0, ran.stderr);
             if (!installs) assert.match(ran.stdout, /^comfy-codesearch 9\.9\.9 is available .*\nUpdate: bun add -g comfy-codesearch@latest\n$/);
