@@ -59,7 +59,9 @@ comfy-codesearch upgrade --to 2.1.0      # a version or a dist-tag instead of la
 
 Each installed copy keeps its last check in `~/.cache/comfy-codesearch/update-check-<id>.txt` (`%LOCALAPPDATA%\comfy-codesearch\` on Windows). The registry is told the package name and the version that runs, nothing else. The check and any install run in that directory with only the variables they need.
 
-The directory you run a command in never decides where an update comes from, which program installs it or where it goes: your own registry, proxy and package manager settings count, from your shell or `~/.npmrc`, and those of a project's `.env`, `.npmrc` or `node_modules/.bin` do not. Where the two cannot be told apart, nothing is checked or installed, and `comfy-codesearch upgrade` says so and exits with 1. That is the case in a project with a `.npmrc` when npm starts the command (`npx`, `npm run`), and on macOS and Windows when the JavaScript runs in a directory whose `.env` names such a setting. Run `upgrade` from another directory then.
+The directory you run a command in never decides where an update comes from, which program installs it or where it goes: your own registry, proxy and package manager settings count, from your shell or `~/.npmrc`, and those of a project's `.env`, `.npmrc` or `node_modules/.bin` do not. Where the two cannot be told apart, nothing is checked or installed, and `comfy-codesearch upgrade` says so and exits with 1. That is the case when npm starts the command (`npx`, `npm run`) in a project whose `.npmrc` sets something that matters to an install, such as a registry (one with other settings, such as `engine-strict`, stops nothing), and on macOS and Windows when the JavaScript runs in a directory whose `.env` names such a setting. Run `upgrade` by itself from another directory then.
+
+If your own `~/.npmrc` takes a value from your shell, such as a registry token written as `${NPM_TOKEN}`, an install gets that variable, with your shell's value. A project's files cannot name one or change its value.
 
 The levels and the rules behind them: [docs/updates.md](https://github.com/snomiao/rustify/blob/main/docs/updates.md).
 

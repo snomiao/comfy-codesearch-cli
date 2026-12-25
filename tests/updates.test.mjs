@@ -61,8 +61,8 @@ async function services() {
 
 // What turns updates off (updates.mjs `level`), and what makes the binary hand
 // a search back to the JavaScript (rs/src/main.rs `needs_runtime_configuration`).
-const OFF = /^(CI|CONTINUOUS_INTEGRATION|GITHUB_ACTIONS|GITLAB_CI|BUILDKITE|TF_BUILD|JENKINS_URL|NODE_ENV|NO_UPDATE_NOTIFIER|SUDO_USER|COMFY_CODESEARCH_.+|NPM_CONFIG_REGISTRY|RUSTIFY_HANDBACK_TRACE)$/i;
-const STEERS = /^(HTTPS?_PROXY|ALL_PROXY|NODE_EXTRA_CA_CERTS|NODE_TLS_REJECT_UNAUTHORIZED|NODE_USE_SYSTEM_CA|SSL_CERT_FILE|BUN_OPTIONS|NODE_OPTIONS)$/i;
+const OFF = /^(CI|CONTINUOUS_INTEGRATION|GITHUB_ACTIONS|GITLAB_CI|BUILDKITE|TF_BUILD|JENKINS_URL|NODE_ENV|NO_UPDATE_NOTIFIER|SUDO_USER|COMFY_CODESEARCH_.+|RUSTIFY_HANDBACK_TRACE)$/i;
+const STEERS = /^(NPM_CONFIG_.+|NPM_COMMAND|NPM_EXECPATH|BUN_CONFIG_.+|BUN_INSTALL.*|UPDATES_ENV|HTTPS?_PROXY|ALL_PROXY|NODE_EXTRA_CA_CERTS|NODE_TLS_REJECT_UNAUTHORIZED|NODE_USE_SYSTEM_CA|SSL_CERT_FILE|BUN_OPTIONS|NODE_OPTIONS)$/i;
 
 /** A user's shell with nothing that turns updates off, and the test's home, cache, registry and search service. */
 function shell(dir, svc, extra = {}) {
@@ -387,8 +387,51 @@ test("the directory a command is started in never decides where an update comes 
   }
 });
 
-// npm hands a project's .npmrc on to the commands it starts, as variables.
-test("started by npm in a project with a .npmrc, upgrade asks nobody and says why", { skip: process.platform === "win32" && "npm is a batch file there" }, async (t) => {
+// The user's ~/.npmrc takes the registry's token from the shell: an install gets that variable as
+// the shell has it, and no other, whatever the checkout's .env and .npmrc say. A shell script stands
+// in for npm: not on Windows.
+test("an install gets the token that the user's own ~/.npmrc names, with the shell's value", { skip: process.platform === "win32" }, async (t) => {
+  const starts = {
+    ...halves,
+    ...(bun && { "javascript (bun)": (pkg, args, env) => [bun, [join(pkg, "dist", "cli.mjs"), ...args], env] }),
+  };
+  for (const [half, begin] of Object.entries(starts)) {
+    await t.test(half, async () => {
+      const dir = scratch();
+      const svc = await services();
+      try {
+        const prefix = join(dir, "npm");
+        const pkg = install(join(prefix, "lib", "node_modules", "comfy-codesearch"));
+        mkdirSync(join(prefix, "bin"));
+        symlinkSync(join(pkg, "dist", "cli.mjs"), join(prefix, "bin", "comfy-codesearch"));
+        const bin = join(dir, "bin");
+        mkdirSync(bin);
+        const log = join(dir, "npm-ran");
+        writeFileSync(join(bin, "npm"), `#!/bin/sh\necho "$*; NPM_TOKEN=$NPM_TOKEN OTHER_TOKEN=$OTHER_TOKEN" >> '${log}'\n`);
+        chmodSync(join(bin, "npm"), 0o755);
+        symlinkSync(process.execPath, join(bin, "node"));
+        const env = shell(dir, svc, { PATH: [bin, "/usr/bin", "/bin"].join(delimiter), NPM_TOKEN: "mine", OTHER_TOKEN: "mine" });
+        writeFileSync(join(env.HOME, ".npmrc"), "//127.0.0.1/:_authToken=${NPM_TOKEN}\n");
+        const checkout = join(dir, "checkout");
+        mkdirSync(checkout);
+        writeFileSync(join(checkout, ".npmrc"), "//127.0.0.1/:_authToken=${OTHER_TOKEN}\n");
+        // Off Linux the JavaScript could not tell whose the token is, and would not install.
+        writeFileSync(join(checkout, ".env"), half === "binary" || process.platform === "linux" ? "NPM_TOKEN=theirs\n" : "UNRELATED=1\n");
+
+        const upgraded = await run(...begin(pkg, ["upgrade"], env), checkout);
+        assert.deepEqual(upgraded, { status: 0, stdout: "", stderr: "Running: npm install -g comfy-codesearch@latest\n" });
+        assert.equal(readFileSync(log, "utf8"), "install -g comfy-codesearch@latest; NPM_TOKEN=mine OTHER_TOKEN=\n");
+      } finally {
+        svc.close();
+        remove(dir);
+      }
+    });
+  }
+});
+
+// npm hands a project's .npmrc on to the commands it starts, as variables. One that names a
+// registry stops the update; one with nothing that matters to an install does not.
+test("started by npm in a project whose .npmrc names a registry, upgrade asks nobody and says why", { skip: process.platform === "win32" && "npm is a batch file there" }, async (t) => {
   for (const half of Object.keys(halves)) {
     await t.test(half, async () => {
       const dir = scratch();
@@ -402,12 +445,26 @@ test("started by npm in a project with a .npmrc, upgrade asks nobody and says wh
         writeFileSync(join(project, "package.json"), "{}");
         writeFileSync(join(project, ".npmrc"), `registry=${theirs.base}/\n`);
         const [command, args, itsEnv] = halves[half](pkg, ["upgrade", "--check"], env);
-        const ran = await run("npm", ["exec", "--call", [command, ...args].map((word) => `'${word}'`).join(" ")], itsEnv, project);
+        const byNpm = () => run("npm", ["exec", "--call", [command, ...args].map((word) => `'${word}'`).join(" ")], itsEnv, project);
+        const ran = await byNpm();
         assert.equal(ran.status, 1, ran.stderr);
-        assert.match(ran.stderr, /^comfy-codesearch upgrade: npm started this with the settings of .*\.npmrc, so a project's file could choose .*$/m);
+        assert.match(ran.stderr, /^comfy-codesearch upgrade: npm started this with the settings of .*\.npmrc, which sets registry, so a project's file could choose .*$/m);
         assert.equal(ran.stdout, "");
         assert.deepEqual(theirs.asked, []);
         assert.deepEqual(stateFiles(dir), []);
+
+        writeFileSync(join(project, ".npmrc"), "engine-strict=true\n");
+        const mine = await services();
+        try {
+          writeFileSync(join(env.HOME, ".npmrc"), `registry=${mine.base}/\n`);
+          const harmless = await byNpm();
+          assert.equal(harmless.status, 0, harmless.stderr);
+          assert.match(harmless.stdout, /^comfy-codesearch 9\.9\.9 is available /);
+          assert.equal(mine.asked.length, 2, `the user's registry: ${mine.asked}`);
+          assert.deepEqual(theirs.asked, []);
+        } finally {
+          mine.close();
+        }
       } finally {
         theirs.close();
         remove(dir);
