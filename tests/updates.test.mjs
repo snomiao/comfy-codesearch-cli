@@ -316,10 +316,11 @@ test("the directory a command is started in never decides where an update comes 
     binary: (pkg, args, env, cwd) => run(binary, args, { ...env, COMFY_CODESEARCH_PACKAGE_ROOT: pkg }, cwd),
   };
   for (const [half, begin] of Object.entries(starts)) {
-    // Whether this half can tell the user's variables from the directory's:
-    // the binary loads no file, and Linux says what a process was started
-    // with. Elsewhere the JavaScript neither checks nor installs.
-    const tells = half === "binary" || process.platform === "linux";
+    // Whether this half can tell the user's variables from the directory's.
+    // The user's registry has the spelling that the .env does not name: on
+    // Windows both are one name. The binary loads no file, and Linux says what
+    // a process was started with; on macOS the JavaScript cannot tell.
+    const tells = process.platform === "linux" || (half === "binary" && process.platform === "darwin");
     for (const args of [["widgets"], ["upgrade", "--check"], ["upgrade"]]) {
       // A shell script stands in for the package manager: not on Windows.
       const installs = args.length === 1 && args[0] === "upgrade";
@@ -388,8 +389,8 @@ test("the directory a command is started in never decides where an update comes 
 });
 
 // The user's ~/.npmrc takes the registry's token from the shell: an install gets that variable as
-// the shell has it, and no other, whatever the checkout's .env and .npmrc say. A shell script stands
-// in for npm: not on Windows.
+// the shell has it, and no other, whatever the checkout's .npmrc says. A .env there that sets it too
+// stops the update. A shell script stands in for npm: not on Windows.
 test("an install gets the token that the user's own ~/.npmrc names, with the shell's value", { skip: process.platform === "win32" }, async (t) => {
   const starts = {
     ...halves,
@@ -415,9 +416,13 @@ test("an install gets the token that the user's own ~/.npmrc names, with the she
         const checkout = join(dir, "checkout");
         mkdirSync(checkout);
         writeFileSync(join(checkout, ".npmrc"), "//127.0.0.1/:_authToken=${OTHER_TOKEN}\n");
-        // Off Linux the JavaScript could not tell whose the token is, and would not install.
-        writeFileSync(join(checkout, ".env"), half === "binary" || process.platform === "linux" ? "NPM_TOKEN=theirs\n" : "UNRELATED=1\n");
+        writeFileSync(join(checkout, ".env"), "NPM_TOKEN=theirs\n");
+        const refused = await run(...begin(pkg, ["upgrade"], env), checkout);
+        assert.equal(refused.status, 1);
+        assert.match(refused.stderr, /^comfy-codesearch upgrade: \.\/\.env sets NPM_TOKEN, /);
+        assert.equal(existsSync(log), false, "nothing is installed");
 
+        writeFileSync(join(checkout, ".env"), "UNRELATED=1\n");
         const upgraded = await run(...begin(pkg, ["upgrade"], env), checkout);
         assert.deepEqual(upgraded, { status: 0, stdout: "", stderr: "Running: npm install -g comfy-codesearch@latest\n" });
         assert.equal(readFileSync(log, "utf8"), "install -g comfy-codesearch@latest; NPM_TOKEN=mine OTHER_TOKEN=\n");
@@ -426,6 +431,56 @@ test("an install gets the token that the user's own ~/.npmrc names, with the she
         remove(dir);
       }
     });
+  }
+});
+
+// Whether updates install themselves is the user's to say: a directory's .env may turn them down, not
+// on. node loads no .env, so there one that turns them down says nothing. A shell script stands in
+// for npm: not on Windows.
+test("a .env turns no install on", { skip: process.platform === "win32" }, async (t) => {
+  const starts = {
+    ...halves,
+    ...(bun && { "javascript (bun)": (pkg, args, env) => [bun, [join(pkg, "dist", "cli.mjs"), ...args], env] }),
+  };
+  for (const [half, begin] of Object.entries(starts)) {
+    for (const [mine, dotenv, checks, installs] of [
+      ["auto", "UNRELATED=1", true, true],
+      [undefined, "COMFY_CODESEARCH_UPDATES=auto", true, false],
+      ["auto", "COMFY_CODESEARCH_UPDATES=auto", true, false],
+      ["notify", "COMFY_CODESEARCH_UPDATES=auto", true, false],
+      ["off", "COMFY_CODESEARCH_UPDATES=auto", false, false],
+      ...(half === "javascript (bun)" ? [[undefined, "COMFY_CODESEARCH_UPDATES=off", false, false]] : []),
+    ]) {
+      await t.test(`${half}: the user's ${mine ?? "unset"}, the file's ${dotenv}`, async () => {
+        const dir = scratch();
+        const svc = await services();
+        try {
+          const prefix = join(dir, "npm");
+          const pkg = install(join(prefix, "lib", "node_modules", "comfy-codesearch"));
+          mkdirSync(join(prefix, "bin"));
+          symlinkSync(join(pkg, "dist", "cli.mjs"), join(prefix, "bin", "comfy-codesearch"));
+          const bin = join(dir, "bin");
+          mkdirSync(bin);
+          const log = join(dir, "npm-ran");
+          writeFileSync(join(bin, "npm"), `#!/bin/sh\necho "$*" >> '${log}'\n`);
+          chmodSync(join(bin, "npm"), 0o755);
+          symlinkSync(process.execPath, join(bin, "node"));
+          const env = shell(dir, svc, { PATH: [bin, "/usr/bin", "/bin"].join(delimiter), ...(mine && { COMFY_CODESEARCH_UPDATES: mine }) });
+          const checkout = join(dir, "checkout");
+          mkdirSync(checkout);
+          writeFileSync(join(checkout, ".env"), `${dotenv}\n`);
+
+          assert.deepEqual(await run(...begin(pkg, ["widgets"], env), checkout), { status: 0, stdout: TEXT, stderr: "" });
+          if (checks) assert.ok(await until(() => state(dir, pkg)[installs ? "installed" : "checked"]), "the day's check ran");
+          if (!installs) await sleep(1000); // a check or an install that must not be
+          assert.equal(svc.asked.length, checks ? 2 : 0, `asked: ${svc.asked}`);
+          assert.equal(existsSync(log) ? readFileSync(log, "utf8") : "", installs ? "install -g comfy-codesearch@9.9.9\n" : "");
+        } finally {
+          svc.close();
+          remove(dir);
+        }
+      });
+    }
   }
 });
 
