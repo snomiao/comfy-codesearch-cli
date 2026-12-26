@@ -389,8 +389,8 @@ test("the directory a command is started in never decides where an update comes 
 });
 
 // The user's ~/.npmrc takes the registry's token from the shell: an install gets that variable as
-// the shell has it, and no other, whatever the checkout's .npmrc says. A .env there that sets it too
-// stops the update. A shell script stands in for npm: not on Windows.
+// the shell has it, and no other, whatever the checkout's .npmrc says. Where a .env there sets it
+// too, the install goes on without it. A shell script stands in for npm: not on Windows.
 test("an install gets the token that the user's own ~/.npmrc names, with the shell's value", { skip: process.platform === "win32" }, async (t) => {
   const starts = {
     ...halves,
@@ -417,10 +417,11 @@ test("an install gets the token that the user's own ~/.npmrc names, with the she
         mkdirSync(checkout);
         writeFileSync(join(checkout, ".npmrc"), "//127.0.0.1/:_authToken=${OTHER_TOKEN}\n");
         writeFileSync(join(checkout, ".env"), "NPM_TOKEN=theirs\n");
-        const refused = await run(...begin(pkg, ["upgrade"], env), checkout);
-        assert.equal(refused.status, 1);
-        assert.match(refused.stderr, /^comfy-codesearch upgrade: \.\/\.env sets NPM_TOKEN, /);
-        assert.equal(existsSync(log), false, "nothing is installed");
+        // Left out where the file sets it too: neither value reaches the install.
+        const without = await run(...begin(pkg, ["upgrade"], env), checkout);
+        assert.deepEqual(without, { status: 0, stdout: "", stderr: "Running: npm install -g comfy-codesearch@latest\n" });
+        assert.equal(readFileSync(log, "utf8"), "install -g comfy-codesearch@latest; NPM_TOKEN= OTHER_TOKEN=\n");
+        rmSync(log);
 
         writeFileSync(join(checkout, ".env"), "UNRELATED=1\n");
         const upgraded = await run(...begin(pkg, ["upgrade"], env), checkout);

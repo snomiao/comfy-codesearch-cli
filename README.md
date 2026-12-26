@@ -61,7 +61,7 @@ Each installed copy keeps its last check in `~/.cache/comfy-codesearch/update-ch
 
 The directory you run a command in never decides where an update comes from, which program installs it or where it goes: your own registry, proxy and package manager settings count, from your shell or `~/.npmrc`, and those of a project's `.env`, `.npmrc` or `node_modules/.bin` do not. Where the two cannot be told apart, nothing is checked or installed, and `comfy-codesearch upgrade` says so and exits with 1. That is the case when npm starts the command (`npx`, `npm run`) in a project whose `.npmrc` sets something that matters to an install, such as a registry (one with other settings, such as `engine-strict`, stops nothing), and when a `.env` file where you run it sets such a setting that you have set too (on macOS and Windows also one that only the file sets, when bun loads it). Run `upgrade` by itself from another directory then.
 
-If your own `~/.npmrc` takes a value from your shell, such as a registry token written as `${NPM_TOKEN}`, an install gets that variable, with your shell's value. A project's files cannot name one or change its value.
+If your own `~/.npmrc` takes a value from your shell, such as a registry token written as `${NPM_TOKEN}`, an install gets that variable, with your shell's value. A project's files cannot name one or change its value. Where a `.env` file there sets it too, the install goes on without the token and says so if it fails. A variable used for more than signing in, such as in `registry=${MY_REGISTRY}`, counts as such a setting and stops the update.
 
 The levels and the rules behind them: [docs/updates.md](https://github.com/snomiao/rustify/blob/main/docs/updates.md).
 
