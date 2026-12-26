@@ -11,8 +11,10 @@ use std::{
 mod js_fallback;
 // Update notices and `comfy-codesearch upgrade` (README "Updates"). Unused
 // here: its `poll` and the `version_on_disk` it reads, for long-running
-// processes, which this command has none of, and `TEMPLATE`, which names the
-// template version the file was copied from.
+// processes, which this command has none of; `remember_environment` and
+// `mark`, for a binary that loads `.env` files, which this one leaves to the
+// JavaScript; and `TEMPLATE`, which names the template version the file was
+// copied from.
 #[allow(dead_code)]
 #[rustfmt::skip]
 mod update_check;
